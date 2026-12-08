@@ -295,7 +295,7 @@ D_check <- merge_distances(list(D2_cont_rob, D2_bin_jac, D2_cat),matrix_weights 
 cor(sqrt(as.matrix(D_check))[ut], sqrt(as.matrix(D_rob_ggower))[ut], method = "spearman")
 
 
-#############################################
+
 # 1. Bloque continuo
 X_cont <- as.matrix(data_clean[, idx_cont])
 n <- nrow(X_cont)
@@ -385,11 +385,11 @@ D_sum <- (D_num_mat / gv_num) + (D_bin_mat / gv_bin) + (D_cat_mat / gv_cat)
 gv_D  <- as.numeric(0.5 * crossprod(w, D_sum %*% w))
 
 
-#########################################USAR ESTA###############################
+#########################################USAR ESTA
 D_ggower_rob <- D_sum / gv_D
-##################################################################################
 
-############
+
+
 # 1. Reutilizamos los 3 bloques y sus variabilidades geométricas (con Sokal-Michener en binarias)
 # (Si ya los tienes en memoria del paso anterior, no hace falta recalcularlos)
 n <- nrow(X_cont)
@@ -450,7 +450,7 @@ D_relms_rob_sokal <- DABC2 / gv_total
 
 
 #-----------MDS---------------
-###MDS###
+###MDS
 #Technique related to PCA and Correspondence
 #description and visualization of dataset
 #Distance matrix -> MDS
@@ -471,3 +471,6 @@ D_relms_rob_sokal <- DABC2 / gv_total
 #MDS
 cmdscale(D_rob_ggower, list=TRUE)
 #-----------CLUSTERING-----------------
+
+
+
