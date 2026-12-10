@@ -27,7 +27,7 @@ v_quant <- c(
   "metro_dist_m","building_age"
 )
 
-#Quanlitative variables
+#Qualitative variables
 v_qual <- setdiff(names(train), c(v_quant, "id"))
 
 
@@ -35,7 +35,27 @@ v_qual <- setdiff(names(train), c(v_quant, "id"))
 train_quant <- train[v_quant]
 train_qual <- train[v_qual]
 summary(train_quant)
-ggpairs(train_quant)
+
+#Correlation/distributions
+p_pairs <- ggpairs(
+  train_quant,
+  title = NULL, 
+  lower = list(continuous = wrap("points", alpha = 0.5, size = 1.1, color = "#2166AC")),
+  diag  = list(continuous = wrap("densityDiag", fill = "#7FB3D5", alpha = 0.6, color = "#2166AC")),
+  upper = list(continuous = wrap("cor", size = 3, color = "#1B4F72"))
+) +
+  theme_bw(base_size = 10) +
+  theme(
+    strip.background = element_rect(fill = "#F0F4F8", color = "gray70"),
+    strip.text = element_text(face = "bold", size = 9), 
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 7),
+    axis.text.y = element_text(size = 7),
+    panel.grid.minor = element_blank(),
+    panel.spacing = unit(0.15, "lines")
+  )
+p_pairs
+ggsave("ggpairs_rent.png", plot = p_pairs, width = 12, height = 10, dpi = 300)
+
 hist(train$rent)
 hist(log(train$rent))
 
@@ -107,20 +127,11 @@ eval_cv_lm <- function(formula_modelo, data, k = 10, seed = 123) {
 #Base model 
 m1 <- lm(log(rent)~.,train)
 summary(m1)
+plot(m1)
 eval_cv_lm(m1, train)
-r <- rstudent(m1)
+residualPlots(m1,layout = c(1, 1), ask = TRUE)
 
-#Graphs residuals of the predictors 
-par(mfrow = c(3, 3))
-for (v in v_quant ) {
-  plot(train[[v]], r, xlab = v, ylab = "Studentized residuals",
-       pch = 16, cex = 0.4, col = "grey40")
-  abline(h = 0, col = "blue", lty = 2)
-  lines(lowess(train[[v]], r), col = "red", lwd = 2)
-}
-par(mfrow = c(1, 1))
-
-#Building age transformations
+#Building age transformations by decades
 train$age_dec <- cut(train$building_age, breaks = c(-Inf,10,20,30,40,50,60,70,80,Inf))
 class(train$age_dec)
 
@@ -154,24 +165,8 @@ segments(lo, dec_means, hi, dec_means, col = "blue", lwd = 3)
 
 par(mfrow = c(1, 1))
 
-#Conclusion: Turn age by decades
 
 
-par(mfrow = c(1, 3))
-# 1. surface_m2 vs Studentized residuals
-plot(train$surface_m2, rstudent(m1),
-     xlab = "surface_m2", ylab = "Studentized residuals")
-abline(h = 0, col = "red", lty = 2)
-
-# 2. metro_dist_m vs Studentized residuals
-plot(train$metro_dist_m, rstudent(m1),
-     xlab = "metro_dist_m", ylab = "Studentized residuals")
-abline(h = 0, col = "red", lty = 2)
-
-# 3. building_age vs Studentized residuals
-plot(train$building_age, rstudent(m1),
-     xlab = "building_age", ylab = "Studentized residuals")
-abline(h = 0, col = "red", lty = 2)
 
 #Candidates for transformations
 cands_transformations <- list(
@@ -208,13 +203,15 @@ data.frame(
 
 #With this and the graphs we choose:
 #surface: ns(surface_m2, 4)
-#building_age: ns(building_age, 3)
+#building_age: ns(building_age, 3) or age_dec
 #metro_dist: log(metro_dist_m + 1)
 
 
 m2.1 <- update(m1, . ~ . - surface_m2 +ns(surface_m2, 4)-
                         building_age+ns(building_age, 3)-
                         metro_dist_m+log(metro_dist_m + 1))
+
+
 
 m2.2 <- update(m1, . ~ . - surface_m2 +ns(surface_m2, 4)-
              building_age+age_dec-
@@ -231,6 +228,8 @@ data.frame(
   RMSE_Train = sapply(m2 , function(f) round(sqrt(mean(residuals(lm(f, data = train))^2)), 5)),
   RMSE_CV    = sapply(m2 , function(f) round(eval_cv_lm(f, data = train), 5))
 )
+residualPlots(m2.1,layout = c(1, 1), ask = TRUE)
+#Choose m2.1 by vals and graphs
 
 #Multicollinearity
 #quantitative variables
@@ -274,6 +273,7 @@ anova(m3_buildingage,m3)
 
 residualPlots(m3,layout = c(1, 1), ask = TRUE)
 summary(m3)
+plot(m3)
 ##Interactions selection
 cands_interactions <- list(
   base = m3,
@@ -305,78 +305,16 @@ m5 <- step(m4, direction = "both", k = log(nrow(train)), trace = 0)
 formula(m5)
 summary(m5)
 anova(m5,m4)
+plot(m5)
 
 m6 <- lm(log(rent) ~ rooms + bathrooms + floor + elevator + parking + 
            terrace + furnished + ac + energy_cert + district + 
            log(surface_m2) + log(building_age) + log(metro_dist_m + 1) + floor:elevator + 
            district:log(surface_m2), train)
 
-####ridge
-library(glmnet)
-
-# 1. Preparar matriz de diseño de m5 y buscar lambda óptimo en CV
-X_train <- model.matrix(formula(m5), data = train)[, -1]
-y_train <- log(train$rent)
-
-set.seed(123)
-cv_ridge_fit <- cv.glmnet(X_train, y_train, alpha = 0, nfolds = 10, standardize = TRUE)
-lambda_opt   <- cv_ridge_fit$lambda.min
-mod_ridge    <- glmnet(X_train, y_train, alpha = 0, lambda = lambda_opt, standardize = TRUE)
-
-# 2. Calcular grados de libertad efectivos (trace of hat matrix) para Adj_R2, AIC y BIC
-# Estandarizamos X igual que glmnet para calcular tr(X (X'X + lambda*I)^-1 X')
-X_std <- scale(X_train)
-d_svd <- svd(X_std)$d
-# Nota: glmnet escala la penalización por sd(y) * n, usamos la traza equivalente:
-n <- nrow(X_train)
-lambda_scaled <- lambda_opt * n / sd(y_train)
-df_eff <- 1 + sum(d_svd^2 / (d_svd^2 + lambda_scaled)) # +1 por el intercepto
-
-# 3. Métricas en Train para Ridge
-pred_ridge_tr <- as.vector(predict(mod_ridge, newx = X_train))
-res_ridge_tr  <- y_train - pred_ridge_tr
-rss_ridge     <- sum(res_ridge_tr^2)
-tss           <- sum((y_train - mean(y_train))^2)
-
-r2_ridge      <- 1 - (rss_ridge / tss)
-adj_r2_ridge  <- 1 - (1 - r2_ridge) * ((n - 1) / (n - df_eff))
-aic_ridge     <- n * log(rss_ridge / n) + 2 * df_eff
-bic_ridge     <- n * log(rss_ridge / n) + log(n) * df_eff
-rmse_tr_ridge <- sqrt(mean(res_ridge_tr^2))
-
-# 4. RMSE en CV para Ridge (misma partición de folds que eval_cv_lm)
-eval_cv_ridge <- function(formula_modelo, data, k = 10, seed = 123) {
-  set.seed(seed)
-  folds <- sample(rep(1:k, length.out = nrow(data)))
-  rmse_folds <- numeric(k)
-  
-  for (i in 1:k) {
-    tr <- data[folds != i, ]
-    va <- data[folds == i, ]
-    
-    X_tr <- model.matrix(formula_modelo, data = tr)[, -1]
-    y_tr <- log(tr$rent)
-    X_va <- model.matrix(formula_modelo, data = va)[, -1]
-    y_va <- log(va$rent)
-    
-    cv_r <- cv.glmnet(X_tr, y_tr, alpha = 0, nfolds = 5, standardize = TRUE)
-    fit_r <- glmnet(X_tr, y_tr, alpha = 0, lambda = cv_r$lambda.min, standardize = TRUE)
-    pred  <- as.vector(predict(fit_r, newx = X_va))
-    
-    # Descomenta la siguiente línea si aplicas el clamping en eval_cv_lm:
-    # pred <- pmax(pred, min(y_tr))
-    
-    rmse_folds[i] <- sqrt(mean((y_va - pred)^2))
-  }
-  return(mean(rmse_folds))
-}
-
-rmse_cv_ridge <- eval_cv_ridge(formula(m5), data = train)
-
-
+#Comparing models
 m_4_5_6 <- list(m4=m4,m5=m5,m6=m6)
-
-tabla_lm <- data.frame(
+data.frame(
   Model     = names(m_4_5_6),
   Adj_R2     = sapply(m_4_5_6, function(f) round(summary(lm(f, data = train))$adj.r.squared, 4)),
   AIC        = sapply(m_4_5_6, function(f) round(AIC(lm(f, data = train)), 2)),
@@ -384,88 +322,128 @@ tabla_lm <- data.frame(
   RMSE_Train = sapply(m_4_5_6, function(f) round(sqrt(mean(residuals(lm(f, data = train))^2)), 5)),
   RMSE_CV    = sapply(m_4_5_6, function(f) round(eval_cv_lm(f, data = train), 5))
 )
-fila_ridge <- data.frame(
-  Model      = "m_ridge",
-  Adj_R2     = round(adj_r2_ridge, 4),
-  AIC        = round(aic_ridge, 2),
-  BIC        = round(bic_ridge, 2),
-  RMSE_Train = round(rmse_tr_ridge, 5),
-  RMSE_CV    = round(rmse_cv_ridge, 5)
-)
-rownames(tabla_lm) <- NULL
-rbind(tabla_lm, fila_ridge)
-
-######BEST M5#####################
-# 1. Predicciones ajustadas de m5 y aplicación del suelo mínimo de train
-fitted_orig <- fitted(m5)
-res_orig    <- residuals(m5)
-
-suelo_log   <- log(min(train$rent))
-fitted_corr <- pmax(fitted_orig, suelo_log)
-res_corr    <- log(train$rent) - fitted_corr
-
-# 2. Comparativa visual: Antes vs Después de la corrección del límite inferior
-par(mfrow = c(1, 2))
-
-# Gráfico original (m5 sin acotar)
-plot(fitted_orig, res_orig, pch = 1, cex = 0.6,
-     xlab = "Fitted values (original)", ylab = "Residuals",
-     main = "m5 Original: Residuals vs Fitted")
-lines(lowess(fitted_orig, res_orig), col = "red", lwd = 2)
-abline(h = 0, lty = 2, col = "gray50")
-
-# Gráfico corregido (m5 con clamping en el mínimo de train)
-plot(fitted_corr, res_corr, pch = 1, cex = 0.6,
-     xlab = "Fitted values (con suelo mínimo)", ylab = "Residuals corregidos",
-     main = "m5 Corregido: Residuals vs Fitted")
-lines(lowess(fitted_corr, res_corr), col = "red", lwd = 2)
-abline(h = 0, lty = 2, col = "gray50")
-
-par(mfrow = c(1, 1))
 
 
-
-########GRAFICAS DE  validation of model assumptions####
+##Best mode: m5. Validation of model assumptions-----------------
+summary(m5)
 plot(m5, which = 1)
-
 residualPlots(m5,layout = c(1, 1), ask = TRUE)
-
 plot(m5, which = 2)
 
-
-
-
-### outliers
+##Validation of Outliers---------------------------------
 plot(m5, which = 5)
 plot(m5, which = 4)
 inf <- influence.measures(m5)
 dim(inf$infmat)
 inf$infmat[inf$is.inf[, "cook.d"], 73:74]
-
 top_cook <- order(inf$infmat[, "cook.d"], decreasing = TRUE)[1:5]
 inf$infmat[top_cook, c("cook.d", "hat")]
 
-##### – Which variable contributes the most to explaining the variability in
-#rent? What are the characteristics of the cheapest and most expensive apartments? – Any
-#other question that you consider interesting about the Madrid rental market.
+##Interpretation----------
+
+#Which variable contributes the most to explaining the variability in rent? 
+summary(m5)
+#Anova for variables
+#Surface + interaction
+anova(update(m5, . ~ . - ns(surface_m2, 4) - district:ns(surface_m2, 4)), m5)
+#RSS: 108.05
+#District + interaction 
+anova(update(m5, . ~ . - district - district:ns(surface_m2, 4)), m5)
+#RSS: 219.86
+#Floor + interaction
+anova(update(m5, . ~ . - floor - floor:elevator), m5)
+#RSS: 29.825
+#Elevator + interaction
+anova(update(m5, . ~ . - elevator - floor:elevator), m5)
+#RSS: 39.556
+#Single variables
+drop1(m5, test = "F")
+#Top 5 contribution variables:
+#District with surface:district: #RSS: 219.86
+#Surface with district:surface: #RSS: 108.05
+#Metro distance: #RSS: 83.654
+#Elevator with floor interaction: #RSS: 39.556
+#Floor with elevator interaction: #RSS: 29.825
+#Conclusion: District, Surface, metro Distance, Elevator, Floor
+
+#What are the characteristics of the cheapest and most expensive apartments? 
+#Interpret the coefficients:
+summary(m5)
+#Any other question that you consider interesting about the Madrid rental market.
+
+#1.The change of the value of rent with floors and elevators 
+summary(m5)
+#Lines for elevator
+grid_floor <- expand.grid(
+  floor = 0:8,
+  elevator = factor(c(0, 1), levels = levels(train$elevator)),
+  rooms = median(train$rooms),
+  bathrooms = median(train$bathrooms),
+  parking = factor(0, levels = levels(train$parking)),
+  terrace = factor(0, levels = levels(train$terrace)),
+  furnished = factor(0, levels = levels(train$furnished)),
+  ac = factor(0, levels = levels(train$ac)),
+  energy_cert = factor("E", levels = levels(train$energy_cert)),
+  district = factor("Centro", levels = levels(train$district)),
+  surface_m2 = median(train$surface_m2),
+  building_age = median(train$building_age),
+  metro_dist_m = median(train$metro_dist_m)
+)
+
+grid_floor$pred_rent <- exp(predict(m5, newdata = grid_floor))
+
+ggplot(grid_floor, aes(x = floor, y = pred_rent, color = elevator)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 2.5) +
+  scale_color_manual(values = c("#D95F02", "#1B9E77"), labels = c("Withouth elevator", "With elevator")) +
+  labs(
+    x = "Floor", y = "Rent", color = "Elevator"
+  ) +
+  theme_minimal()
+
+#2.Rent for surface_m2 for district:
+#Interpret this interaction
+district:ns(surface_m2, 4)
+#3.Impact of the building age and energy_cert, ac: see the efficient energetic,
+#Interpret the respective coefficients
+
+#4.What happen if we use a floor for the prices if <400 then 400
+#Comparison:
+#Predicted values and predicted values corrected
+fitted_orig <- fitted(m5)
+res_orig    <- residuals(m5)
+suelo_log   <- log(min(train$rent))
+fitted_corr <- pmax(fitted_orig, suelo_log)
+res_corr    <- log(train$rent) - fitted_corr
+#Visual Comparison
+par(mfrow = c(1, 2))
+plot(fitted_orig, res_orig, pch = 1, cex = 0.6,
+     xlab = "Fitted values (original)", ylab = "Residuals",
+     main = "Original: Residuals vs Fitted")
+lines(lowess(fitted_orig, res_orig), col = "red", lwd = 2)
+abline(h = 0, lty = 2, col = "gray50")
+plot(fitted_corr, res_corr, pch = 1, cex = 0.6,
+     xlab = "Fitted values (with floor)", ylab = "Residuals corrected",
+     main = "Corrected: Residuals vs Fitted")
+lines(lowess(fitted_corr, res_corr), col = "red", lwd = 2)
+abline(h = 0, lty = 2, col = "gray50")
+par(mfrow = c(1, 1))
 
 
-
-
-###PREDICTIONS##############
+##Predictions---------------------------
 transform_data <- function(df, train_ref = train) {
-  # 1. Calcular medianas por distrito usando el conjunto de referencia
+  #Calculate median of train
   medians_distrito <- train_ref %>%
     group_by(district) %>%
-    summarise(media_metro = median(metro_dist_m, na.rm = TRUE), .groups = "drop")
+    summarise(median_metro = median(metro_dist_m, na.rm = TRUE), .groups = "drop")
   
-  # 2. Imputar metro_dist_m asignando el resultado a df
+  #Change with the median
   df <- df %>%
     left_join(medians_distrito, by = "district") %>%
-    mutate(metro_dist_m = coalesce(metro_dist_m, media_metro)) %>%
-    select(-media_metro)
+    mutate(metro_dist_m = coalesce(metro_dist_m, median_metro)) %>%
+    select(-median_metro)
   
-  # 3. Limpiar NA o vacíos en energy_cert (en ambos df y train_ref para igualar niveles)
+  #Change to Missing in energy cert
   clean_ec <- function(x) {
     x_char <- as.character(x)
     x_char[is.na(x_char) | trimws(x_char) == ""] <- "Missing"
@@ -473,14 +451,14 @@ transform_data <- function(df, train_ref = train) {
   }
   df$energy_cert <- factor(clean_ec(df$energy_cert), 
                            levels = levels(factor(clean_ec(train_ref$energy_cert))))
-  
+  #Change to 0 in n_photos
   df$n_photos[is.na(df$n_photos)]=0
   
-  # 4. Crear décadas de antigüedad (factor con niveles fijos)
+  #Create decades
   df$age_dec <- cut(df$building_age, breaks = c(-Inf, 10, 20, 30, 40, 50, 60, 70, 80, Inf))
   
-  # 5. Convertir el resto de categóricas a factor usando los niveles exactos de train_ref
-  vars_factor <- c("district", "elevator", "parking", "terrace", "furnished", "ac")
+  #Change to factor
+  vars_factor <- c("district", "elevator", "parking", "terrace", "furnished", "ac","age_dec")
   
   for (col in vars_factor) {
     df[[col]] <- factor(as.character(df[[col]]), 
@@ -489,19 +467,13 @@ transform_data <- function(df, train_ref = train) {
   
   return(df)
 }
-
-
 test_transform <- transform_data(test)
-pred_log <- predict(m4,test_transform)
-pred_log_floor <- pmax(pred_log, log(min(train$rent, na.rm = TRUE)))
-
-df_predicciones <- data.frame(
+pred_log <- predict(m5,test_transform)
+df_predictions <- data.frame(
   id               = if ("id" %in% names(test_transform)) test_transform$id else seq_len(nrow(test_transform)),
   pred_log         = pred_log,
-  pred_log_floor   = pred_log_floor,
-  pred_rent        = exp(pred_log),
-  pred_rent_floor  = exp(pred_log_floor)
+  pred_rent        = exp(pred_log)
 )
+df_predictions
 
 
-quantile(train$rent, 0.005)
